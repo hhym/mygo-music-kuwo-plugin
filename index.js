@@ -1,0 +1,739 @@
+// 酷我音乐 / Kuwo Music — a MyGo Music source plugin.
+//
+// Which host answers what (checked 2026-11-17):
+//   www.kuwo.cn/search/searchMusicBykeyWord  search (music / album / artist)
+//   wapi.kuwo.cn/api/www/*                   playlist, chart (bang), album,
+//                                            artist info and songs
+//   wapi.kuwo.cn/api/v1/www/music/playUrl    the play url
+//   search.kuwo.cn/r.s                       playlist search and artist bio
+//   m.kuwo.cn/newh5/singles/songinfoandlrc   lyrics
+//   hotword.kuwo.cn                          hot searches
+//
+// The trap: www.kuwo.cn/api/www/* answers {"success":false,"message":"The
+// request is illegal!"}. The web app talks to wapi.kuwo.cn/api/www instead,
+// with a reqId the page makes itself — a plain uuid, no signature and no
+// login. Any absolute path below stays on the host that answers it.
+
+const UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const WAPI = "https://wapi.kuwo.cn/api/www";
+const WPLAY = "https://wapi.kuwo.cn/api/v1/www";
+const MSEARCH = "https://www.kuwo.cn/search/searchMusicBykeyWord";
+const OLDSEARCH = "http://search.kuwo.cn/r.s";
+const ANTI = "http://antiserver.kuwo.cn/anti.s";
+const LYRICS = "https://m.kuwo.cn/newh5/singles/songinfoandlrc";
+const HOTWORDS = "http://hotword.kuwo.cn/hotword.s";
+const PAGE = 30;
+
+const t = host.t;
+const fail = (code, message) => {
+  const e = new Error(message || code);
+  e.code = code;
+  return e;
+};
+
+// ---------------------------------------------------------------- fetch
+
+// The web API wants a reqId. Any uuid is taken — the server only echoes it
+// back, and checks nothing else about it.
+function uuid() {
+  const hex = () => Math.floor(Math.random() * 16).toString(16);
+  let s = "";
+  for (let i = 0; i < 32; i++) s += hex();
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-4${s.slice(13, 16)}-a${s.slice(17, 20)}-${s.slice(20, 32)}`;
+}
+
+function timeout() {
+  try {
+    return typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function request(url, headers) {
+  const init = {
+    headers: {
+      "User-Agent": UA,
+      Referer: "https://www.kuwo.cn/",
+      ...(headers || {}),
+    },
+  };
+  const signal = timeout();
+  if (signal) init.signal = signal;
+  const res = await fetch(url, init);
+  const text = await res.text();
+  // Kuwo answers upstream failures with a 503 page; asking again is the only
+  // cure, so fail fast instead of parsing it as JSON.
+  if (res.status >= 400) throw fail("unavailable", t("Kuwo did not answer"));
+  return text;
+}
+
+// Kuwo's old r.s answers single quoted objects unless mobi=1 is sent, so parse
+// leniently as a last resort.
+function parse(text) {
+  const s = String(text || "").trim();
+  if (!s) return null;
+  try {
+    return JSON.parse(s);
+  } catch {}
+  try {
+    return JSON.parse(
+      s
+        .replace(/([{,]\s*)'([^']*)'\s*:/g, '$1"$2":')
+        .replace(/(:\s*)'([^']*)'/g, '$1"$2"')
+        .replace(/([{,]\s*)'([^']*)'/g, '$1"$2"')
+    );
+  } catch {}
+  return null;
+}
+
+async function getJSON(url) {
+  const d = parse(await request(url));
+  if (!d) throw fail("unavailable", t("Kuwo did not answer"));
+  return d;
+}
+
+// Kuwo drops a request now and then; one more ask usually gets through.
+async function once(fn, attempts) {
+  let last;
+  for (let i = 0; i < (attempts || 2); i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      last = e;
+    }
+  }
+  throw last;
+}
+
+// Every wapi call carries the same trailer; only the path and its own
+// parameters change.
+function wapi(path, params) {
+  const tail = `httpsStatus=1&reqId=${uuid()}&plat=web_www&from=`;
+  const query = Object.keys(params || {})
+    .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(params[k])}`)
+    .join("&");
+  return getJSON(`${WAPI}/${path}?${query}${query ? "&" : ""}${tail}`);
+}
+
+// ---------------------------------------------------------------- helpers
+
+function htmlDecode(s) {
+  return String(s == null ? "" : s)
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function ms(v) {
+  const n = Number(v);
+  if (!isFinite(n) || n <= 0) return 0;
+  return n < 10000 ? Math.round(n * 1000) : Math.round(n);
+}
+
+// Covers come as a whole URL or a path that starts with the width they were
+// made at ("120/s4s18/18/1943829557.jpg"). Rebuild around {size}, the
+// placeholder the app fills with 40 or 600 pixels. Playlist covers keep their
+// own size in the file name and are left alone — rewriting the folder in them
+// only earns a 503.
+function image(path, kind) {
+  if (!path) return "";
+  const p = String(path).trim();
+  if (/^https?:/.test(p)) {
+    const u = p.replace(/^http:/, "https:");
+    const known = u.match(/^(https:\/\/[^/]+)\/star\/(albumcover|starheads)\/\d+\/(.+)$/);
+    if (known) return `${known[1]}/star/${known[2]}/{size}/${known[3]}`;
+    return u;
+  }
+  let rel = p.replace(/^\//, "");
+  if (/^[a-z]/i.test(rel) && rel.indexOf("star/") !== 0) return `https://${rel}`;
+  rel = rel.replace(/\d+\//, "");
+  return `https://img1.kuwo.cn/star/${kind === "artist" ? "starheads" : "albumcover"}/{size}/${rel}`;
+}
+
+function artistList(name, ids) {
+  const names = String(name || "")
+    .split(/[&、,，/]|\s+feat\.?\s+/i)
+    .map((s) => htmlDecode(s))
+    .filter(Boolean);
+  const idList = String(ids || "").split(/[&,]/).map((s) => s.trim());
+  if (!names.length) return [{ name: t("Unknown artist") }];
+  return names.map((n, i) => ({ id: idList[i] || `name:${n}`, name: n }));
+}
+
+// Spoken word sits in the same search as music; it is not a single and only
+// crowds the list out.
+const AUDIOBOOK_RE =
+  /听书|有声|广播剧|评书|小说|朗读|诵读|演播|有声书|FM|节目|相声|百家讲坛|评弹|课文|背诵|睡前故事/i;
+
+function isSpoken(...fields) {
+  return AUDIOBOOK_RE.test(fields.map((f) => String(f || "")).join(" "));
+}
+
+// Search answers slowly under load; the same ask twice is cheaper than an
+// empty result.
+const searchJSON = (url) => once(() => getJSON(url), 3);
+
+// ---------------------------------------------------------------- shapes
+
+// wapi items and old r.s items share most names but not all: musicrid vs
+// MUSICRID, name vs SONGNAME, pic vs web_albumpic_short.
+function toTrack(x) {
+  const rid = String(x.musicrid || x.MUSICRID || x.rid || x.id || "").replace(/^MUSIC_/, "");
+  if (!rid) return null;
+  const name = htmlDecode(x.name || x.SONGNAME || x.songname || x.NAME || "");
+  const artist = x.artist || x.ARTIST || "";
+  const albumName = htmlDecode(x.album || x.ALBUM || x.falbum || x.FALBUM || "");
+  if (!name) return null;
+  if (isSpoken(name, artist, albumName)) return null;
+  const albumId = String(x.albumid || x.ALBUMID || x.albumId || "");
+  const track = {
+    id: rid,
+    name,
+    artists: artistList(artist, x.artistid || x.ARTISTID),
+    duration: ms(x.duration || x.DURATION),
+    unavailable: String(x.online || x.ONLINE || "1") === "0",
+  };
+  if (albumId && albumId !== "0") {
+    track.album = {
+      id: albumId,
+      name: albumName,
+      imageUrl: image(x.pic || x.pic120 || x.web_albumpic_short || x.albumpic, "album"),
+    };
+  }
+  return track;
+}
+
+function toAlbum(x) {
+  const id = String(x.albumid || x.id || "");
+  if (!id || id === "0") return null;
+  return {
+    id,
+    name: htmlDecode(x.name || x.album || x.title || ""),
+    imageUrl: image(x.pic || x.img || x.hts_img || x.artistpic, "album"),
+    artists: artistList(x.artist, x.artistid),
+    released: String(x.releaseDate || x.pub || "").slice(0, 10),
+    saved: savedAlbumsNow().some((a) => a.id === id),
+  };
+}
+
+function toArtist(x) {
+  const id = String(x.id || x.ARTISTID || x.artistid || "");
+  if (!id || id === "0") return null;
+  return {
+    id,
+    name: htmlDecode(x.name || x.ARTIST || x.artist || ""),
+    imageUrl: image(x.pic || x.PICPATH, "artist"),
+    following: followingNow().includes(id),
+  };
+}
+
+function toPlaylist(x) {
+  const id = String(x.playlistid || x.id || x.DC_TARGETID || "");
+  if (!id) return null;
+  return {
+    id,
+    name: htmlDecode(x.name || x.title || ""),
+    imageUrl: image(x.pic || x.img || x.hts_pic, "album"),
+    description: htmlDecode(x.info || x.intro || ""),
+    owner: htmlDecode(x.nickname || x.userName || ""),
+    trackCount: Number(x.songnum || x.total || 0),
+    saved: savedPlaylistsNow().some((p) => p.id === id),
+  };
+}
+
+// ---------------------------------------------------------------- search
+
+async function findTracks(query, offset) {
+  const page = Math.floor(Number(offset || 0) / PAGE);
+  const d = await searchJSON(
+    `${MSEARCH}?vipver=1&client=kt&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1&show_copyright_off=1&pn=${page}&rn=${PAGE}&all=${encodeURIComponent(query)}`
+  );
+  const items = (d.abslist || []).map(toTrack).filter(Boolean);
+  return { items, total: Number(d.TOTAL || items.length) };
+}
+
+async function findAlbums(query, offset) {
+  const page = Math.floor(Number(offset || 0) / PAGE);
+  const d = await searchJSON(
+    `${MSEARCH}?vipver=1&client=kt&ft=album&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1&show_copyright_off=1&pn=${page}&rn=${PAGE}&all=${encodeURIComponent(query)}`
+  );
+  const items = (d.albumlist || d.abslist || []).map(toAlbum).filter(Boolean);
+  return { items, total: Number(d.total || d.TOTAL || items.length) };
+}
+
+async function findArtists(query, offset) {
+  const page = Math.floor(Number(offset || 0) / PAGE);
+  const d = await searchJSON(
+    `${MSEARCH}?vipver=1&client=kt&ft=artist&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1&show_copyright_off=1&pn=${page}&rn=${PAGE}&all=${encodeURIComponent(query)}`
+  );
+  const items = (d.abslist || []).map(toArtist).filter(Boolean);
+  return { items, total: Number(d.TOTAL || items.length) };
+}
+
+// Playlists are not on the www search; the old r.s still answers them.
+async function findPlaylists(query, offset) {
+  const page = Math.floor(Number(offset || 0) / PAGE);
+  const d = await once(() =>
+    getJSON(
+      `${OLDSEARCH}?all=${encodeURIComponent(query)}&ft=playlist&itemset=web_2013&client=kt&pn=${page}&rn=${PAGE}&rformat=json&encoding=utf8&mobi=1`
+    )
+  );
+  const items = (d.abslist || []).map(toPlaylist).filter(Boolean);
+  return { items, total: Number(d.TOTAL || d.HIT || items.length) };
+}
+
+export async function search({ query, kind, offset = 0 }) {
+  const q = String(query || "").trim();
+  if (!q) return { [kind]: [], more: false };
+  const page = Math.floor(Number(offset || 0) / PAGE);
+  if (kind === "albums") {
+    const r = await findAlbums(q, offset);
+    return { albums: r.items, more: r.total > page * PAGE + r.items.length };
+  }
+  if (kind === "artists") {
+    const r = await findArtists(q, offset);
+    return { artists: r.items, more: r.total > page * PAGE + r.items.length };
+  }
+  if (kind === "playlists") {
+    const r = await findPlaylists(q, offset);
+    return { playlists: r.items, more: r.total > page * PAGE + r.items.length };
+  }
+  if (kind === "tracks") {
+    const r = await findTracks(q, offset);
+    remember(r.items);
+    return { tracks: r.items, more: r.total > page * PAGE + r.items.length };
+  }
+  return { [kind]: [], more: false };
+}
+
+export async function suggest({ query }) {
+  const q = String(query || "").trim();
+  if (!q) return [];
+  try {
+    const words = await hotWords(20);
+    return words.filter((w) => w.toLowerCase().includes(q.toLowerCase())).slice(0, 10);
+  } catch {
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------- charts
+
+// The charts the web app lists, ids as its rank page carries them.
+const CHARTS = [
+  { id: "16", name: "热歌榜" },
+  { id: "93", name: "飙升榜" },
+  { id: "17", name: "新歌榜" },
+  { id: "26", name: "经典怀旧榜" },
+  { id: "18", name: "华语榜" },
+  { id: "104", name: "华语新歌榜" },
+  { id: "278", name: "古风音乐榜" },
+  { id: "284", name: "热评榜" },
+  { id: "242", name: "电音榜" },
+  { id: "187", name: "流行趋势榜" },
+  { id: "329", name: "说唱榜" },
+  { id: "182", name: "粤语榜" },
+  { id: "22", name: "欧美榜" },
+  { id: "184", name: "韩语榜" },
+  { id: "183", name: "日语榜" },
+  { id: "64", name: "影视金曲榜" },
+  { id: "145", name: "会员畅听榜" },
+];
+
+const chartName = (id) => (CHARTS.find((c) => c.id === String(id)) || {}).name || "";
+
+async function chartPage(id, pn, rn) {
+  // The chart endpoint stops answering above 30 per page.
+  const d = await wapi("bang/bang/musicList", { bangId: id, pn: pn || 1, rn: Math.min(Number(rn) || PAGE, PAGE) });
+  const data = d.data || {};
+  const tracks = (data.musicList || []).map(toTrack).filter(Boolean);
+  return { tracks, total: Number(data.num || tracks.length), imageUrl: image(data.img, "album"), pub: data.pub };
+}
+
+// ---------------------------------------------------------------- home
+
+async function hotWords(count) {
+  // The hot word service drops the odd request; ask twice, then fall back to
+  // a few searches that always return something.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const d = await getJSON(`${HOTWORDS}?prod=web&rn=${count || 10}&encoding=utf8&rformat=json`);
+      const list = (d.hotwords || []).map((w) => htmlDecode(w)).filter(Boolean);
+      if (list.length) return list;
+    } catch {}
+  }
+  return ["周杰伦", "经典老歌", "华语流行", "新歌", "粤语金曲", "古风"];
+}
+
+export async function home() {
+  const words = await hotWords(12);
+  const second = words[1] || words[0];
+  const [chart, albums] = await Promise.all([
+    chartPage("16", 1, 20).catch(() => ({ tracks: [] })),
+    findAlbums(second, 0).catch(() => ({ items: [] })),
+  ]);
+  remember(chart.tracks);
+
+  return {
+    title: t("Kuwo Music"),
+    subtitle: t("Charts, search and playlists, straight from Kuwo"),
+    sections: [
+      {
+        title: t("Hot songs"),
+        subtitle: chartName("16"),
+        tracks: chart.tracks.slice(0, 20),
+        pageTitle: chartName("16"),
+        morePage: "bang:16",
+        empty: t("Kuwo did not answer"),
+      },
+      {
+        title: t("Hot searches"),
+        links: words.slice(0, 10).map((w) => ({ title: w, page: `search:${w}` })),
+        morePage: "hot",
+      },
+      {
+        title: t("Charts"),
+        links: CHARTS.slice(0, 10).map((c) => ({ title: c.name, page: `bang:${c.id}`, subtitle: t("Updated daily") })),
+        morePage: "ranks",
+      },
+      {
+        title: t("Albums"),
+        albums: albums.items.slice(0, 12),
+        morePage: `search:${second}`,
+      },
+    ],
+  };
+}
+
+export async function browse({ page }) {
+  const p = String(page || "");
+  if (p === "hot") {
+    const words = await hotWords(24);
+    return {
+      title: t("Hot searches"),
+      subtitle: t("What people look for on Kuwo now"),
+      sections: [{ links: words.map((w) => ({ title: w, page: `search:${w}` })) }],
+    };
+  }
+  if (p === "ranks") {
+    return {
+      title: t("Charts"),
+      sections: [
+        { links: CHARTS.map((c) => ({ title: c.name, page: `bang:${c.id}`, subtitle: t("Updated daily") })) },
+      ],
+    };
+  }
+  if (p.indexOf("bang:") === 0) {
+    const id = p.slice(5);
+    const chart = await chartPage(id, 1, 60);
+    remember(chart.tracks);
+    return {
+      title: chartName(id) || t("Charts"),
+      subtitle: chart.pub ? `${t("Updated")} ${chart.pub}` : "",
+      sections: [{ tracks: chart.tracks, empty: t("Kuwo did not answer") }],
+    };
+  }
+  if (p.indexOf("search:") === 0) {
+    const q = p.slice(7).trim();
+    if (!q) throw fail("unavailable", t("No such page"));
+    const [tracks, albums, artists, playlists] = await Promise.all([
+      findTracks(q, 0).catch(() => ({ items: [] })),
+      findAlbums(q, 0).catch(() => ({ items: [] })),
+      findArtists(q, 0).catch(() => ({ items: [] })),
+      findPlaylists(q, 0).catch(() => ({ items: [] })),
+    ]);
+    remember(tracks.items);
+    return {
+      title: q,
+      sections: [
+        { title: t("Songs"), tracks: tracks.items, empty: t("Nothing found") },
+        { title: t("Albums"), albums: albums.items },
+        { title: t("Artists"), artists: artists.items },
+        { title: t("Playlists"), playlists: playlists.items },
+      ],
+    };
+  }
+  throw fail("unavailable", t("No such page"));
+}
+
+// ---------------------------------------------------------------- albums & artists
+
+export async function album({ id }) {
+  if (!id || String(id) === "0") throw fail("unavailable", t("No such album"));
+  const d = await wapi("album/albumInfo", { albumId: id, pn: 1, rn: PAGE });
+  const data = d.data || {};
+  const tracks = (data.musicList || []).map(toTrack).filter(Boolean);
+  if (!data.album && !tracks.length) throw fail("unavailable", t("No such album"));
+  remember(tracks);
+  const albumId = String(id);
+  return {
+    album: {
+      id: albumId,
+      name: htmlDecode(data.album || ""),
+      imageUrl: image(data.pic, "album"),
+      artists: artistList(data.artist, data.artistid),
+      released: String(data.releaseDate || "").slice(0, 10),
+      description: htmlDecode(data.albuminfo || ""),
+      saved: savedAlbumsNow().some((a) => a.id === albumId),
+    },
+    tracks,
+  };
+}
+
+export async function artist({ id }) {
+  // A song credited to an artist Kuwo gave no id for carries "name:<artist>";
+  // look that artist up by name first.
+  if (String(id || "").indexOf("name:") === 0) {
+    const wanted = String(id).slice(5);
+    const found = await findArtists(wanted, 0).catch(() => ({ items: [] }));
+    const hit = found.items.find((a) => a.name.toLowerCase() === wanted.toLowerCase()) || found.items[0];
+    if (!hit) throw fail("unavailable", t("No such artist"));
+    return artist({ id: hit.id });
+  }
+  if (!id || String(id) === "0") throw fail("unavailable", t("No such artist"));
+
+  const info = await wapi("artist/artistInfo", { artistId: id }).catch(() => ({}));
+  const one = ((info.data || {}).artistList || [])[0] || {};
+  const name = htmlDecode(one.name || "");
+  // An unknown id comes back as some other artist, so the id has to match.
+  if (!name || String(one.id || "") !== String(id)) throw fail("unavailable", t("No such artist"));
+
+  const [songs, albums, bio] = await Promise.all([
+    wapi("artist/artistMusic", { artistid: id, pn: 1, rn: PAGE }).catch(() => ({ data: {} })),
+    findAlbums(name, 0).catch(() => ({ items: [] })),
+    getJSON(`${OLDSEARCH}?stype=artistinfo&artistid=${encodeURIComponent(id)}&encoding=utf8&rformat=json&mobi=1`).catch(
+      () => ({})
+    ),
+  ]);
+  const tracks = (((songs.data || {}).list) || []).map(toTrack).filter(Boolean);
+  remember(tracks);
+
+  return {
+    artist: {
+      id: String(id),
+      name,
+      imageUrl: image(one.pic, "artist"),
+      description: htmlDecode(bio.desc || ""),
+      following: followingNow().includes(String(id)),
+    },
+    tracks,
+    albums: albums.items.filter((a) =>
+      a.artists.some((x) => x.id === String(id) || x.name.toLowerCase() === name.toLowerCase())
+    ),
+  };
+}
+
+// ---------------------------------------------------------------- playlists
+
+export async function playlist({ id }) {
+  if (!id) throw fail("unavailable", t("No such playlist"));
+  const d = await wapi("playlist/playListInfo", { pid: id, pn: 1, rn: 100 });
+  const data = d.data || {};
+  const tracks = (data.musicList || []).map(toTrack).filter(Boolean);
+  if (!data.total && !tracks.length) throw fail("unavailable", t("No such playlist"));
+  remember(tracks);
+  const playlistId = String(id);
+  return {
+    id: playlistId,
+    name: htmlDecode(data.name || ""),
+    imageUrl: image(data.img, "album"),
+    description: htmlDecode(data.info || ""),
+    owner: htmlDecode(data.userName || ""),
+    trackCount: Number(data.total || tracks.length),
+    saved: savedPlaylistsNow().some((p) => p.id === playlistId),
+    tracks,
+  };
+}
+
+export async function playlists() {
+  return savedPlaylistsNow();
+}
+
+export async function savePlaylist({ id, on }) {
+  if (!id) return;
+  const all = savedPlaylistsNow().filter((p) => p.id !== String(id));
+  if (on) {
+    const first = await playlist({ id }).catch(() => null);
+    if (first) all.unshift({
+      id: first.id,
+      name: first.name,
+      imageUrl: first.imageUrl,
+      owner: first.owner,
+      trackCount: first.trackCount,
+    });
+  }
+  save("playlists", all);
+}
+
+// ---------------------------------------------------------------- lyrics
+
+export async function lyrics({ id }) {
+  const rid = String(id).replace(/^MUSIC_/, "");
+  // The lyric endpoint answers {"data":null,"msg":"音乐查询失败"} every few
+  // calls for songs it does have; a second ask usually gets the words.
+  let list = [];
+  for (let attempt = 0; attempt < 2 && !list.length; attempt++) {
+    const d = await getJSON(`${LYRICS}?musicId=${encodeURIComponent(rid)}`).catch(() => null);
+    list = (d && d.data && d.data.lrclist) || [];
+  }
+  if (!list.length) return {};
+  const lines = list
+    .map((l) => {
+      const at = Number(l.time);
+      const text = htmlDecode(l.lineLyric);
+      if (!isFinite(at) || !text) return null;
+      const m = Math.floor(at / 60);
+      const s = (at - m * 60).toFixed(2);
+      const mm = m < 10 ? `0${m}` : String(m);
+      const ss = s.length < 5 ? `0${s}` : s;
+      return `[${mm}:${ss}]${text}`;
+    })
+    .filter(Boolean);
+  if (!lines.length) return {};
+  return { lrc: lines.join("\n") };
+}
+
+// ---------------------------------------------------------------- audio
+
+// Kuwo hands back whatever it has, which is not always what was asked for.
+const kindOf = (url) => (/\/(aac|m4a)\.|\.(aac|m4a)(\?|$)/i.test(url) ? "aac" : "mp3");
+
+export async function stream({ id }) {
+  const rid = String(id).replace(/^MUSIC_/, "");
+
+  // The web player's own route: a JSON answer with the file's url.
+  try {
+    const d = await getJSON(
+      `${WPLAY}/music/playUrl?mid=${encodeURIComponent(rid)}&type=music&httpsStatus=1&reqId=${uuid()}&plat=web_www&from=`
+    );
+    const url = String(((d.data || {}).url) || "").trim();
+    if (/^https?:\/\//.test(url)) return { url, type: kindOf(url) };
+  } catch {}
+
+  // Fallback to the anti server, which serves mp3 and aac.
+  const want = host.setting("format") === "aac" ? ["aac", "mp3"] : ["mp3", "aac"];
+  for (const fmt of want) {
+    let text = "";
+    try {
+      text = String(
+        await request(`${ANTI}?type=convert_url&format=${fmt}&response=url&rid=MUSIC_${encodeURIComponent(rid)}`)
+      ).trim();
+    } catch {}
+    if (/^https?:\/\//.test(text)) return { url: text, type: kindOf(text) || fmt };
+  }
+  throw fail("unavailable", t("This song can't be played on Kuwo"));
+}
+
+// ---------------------------------------------------------------- library
+
+const load = (k, v) => {
+  try {
+    const got = host.storage.get(k);
+    return got == null ? v : got;
+  } catch {
+    return v;
+  }
+};
+const save = (k, v) => {
+  try {
+    host.storage.set(k, v);
+  } catch {}
+};
+
+const cached = () => load("tracks", {});
+const remember = (tracks) => {
+  if (!tracks || !tracks.length) return;
+  const all = cached();
+  for (const tr of tracks) if (tr && tr.id) all[tr.id] = tr;
+  const keys = Object.keys(all);
+  if (keys.length > 300) for (const k of keys.slice(0, keys.length - 300)) delete all[k];
+  save("tracks", all);
+};
+const trackById = (id) => cached()[String(id)] || null;
+
+const likedNow = () => load("liked", []);
+const savedAlbumsNow = () => load("albums", []);
+const savedPlaylistsNow = () => load("playlists", []);
+const followingNow = () => load("following", []);
+
+export async function recent() {
+  return load("recent", []);
+}
+
+export async function played({ id }) {
+  const tr = trackById(id);
+  if (!tr) return;
+  const list = load("recent", []).filter((x) => x.id !== tr.id);
+  list.unshift(tr);
+  save("recent", list.slice(0, 50));
+}
+
+export async function liked({ offset = 0 } = {}) {
+  return { tracks: load("liked", []), more: false };
+}
+
+export async function isLiked({ ids }) {
+  const set = new Set(load("liked", []).map((x) => x.id));
+  const out = {};
+  for (const id of ids || []) out[id] = set.has(String(id));
+  return out;
+}
+
+export async function like({ id, on }) {
+  const all = likedNow().filter((x) => x.id !== String(id));
+  if (on) {
+    const tr = trackById(id);
+    if (tr) all.unshift(tr);
+  }
+  save("liked", all);
+}
+
+export async function savedAlbums({ offset = 0 } = {}) {
+  return { albums: savedAlbumsNow(), more: false };
+}
+
+export async function saveAlbum({ id, on }) {
+  if (!id || String(id) === "0") return;
+  const all = savedAlbumsNow().filter((x) => x.id !== String(id));
+  if (on) {
+    const r = await album({ id }).catch(() => null);
+    if (r) all.unshift({ ...r.album, description: undefined });
+  }
+  save("albums", all);
+}
+
+export async function followArtist({ id, on }) {
+  if (String(id || "").indexOf("name:") === 0) return;
+  const all = followingNow().filter((x) => x !== String(id));
+  if (on) all.push(String(id));
+  save("following", all);
+}
+
+// ---------------------------------------------------------------- stations
+
+// A station is a chart: what it plays next is another page of that chart.
+export async function stations() {
+  return [
+    { id: "bang:16", name: chartName("16"), description: t("Updated daily") },
+    { id: "bang:93", name: chartName("93"), description: t("Updated daily") },
+    { id: "bang:17", name: chartName("17"), description: t("Updated daily") },
+    { id: "bang:104", name: chartName("104"), description: t("Updated daily") },
+  ];
+}
+
+export async function stationNext({ id }) {
+  const chart = String(id || "").replace(/^bang:/, "") || "16";
+  const page = 1 + Math.floor(Math.random() * 5);
+  const r = await chartPage(chart, page, PAGE).catch(() => ({ tracks: [] }));
+  remember(r.tracks);
+  return r.tracks;
+}
