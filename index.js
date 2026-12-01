@@ -414,6 +414,56 @@ async function chartPage(id, pn, rn) {
   return { tracks, total: Number(data.num || tracks.length), imageUrl: image(data.img, "album"), pub: data.pub };
 }
 
+// 榜单封面只有榜单自己的 musicList 给（data.img），列表接口没有。
+// 一次拿一条、存七天：排行榜页要十七张，图又基本不动。
+const COVER_TTL = 7 * 24 * 60 * 60 * 1000;
+
+async function chartPosters() {
+  const cache = load("chartCovers", {});
+  const now = Date.now();
+  const stale = CHARTS.filter((c) => {
+    const held = cache[c.id];
+    return !held || !held.img || now - Number(held.at || 0) > COVER_TTL;
+  });
+  // 17 个请求一起打出去会被站点掐掉一两个，分 4 个一批，每批之间让一步。
+  let done = [];
+  for (let i = 0; i < stale.length; i += 4) {
+    const batch = stale.slice(i, i + 4);
+    done = done.concat(
+      await Promise.all(
+        batch.map(async (c) => {
+          try {
+            const d = await once(() => wapi("bang/bang/musicList", { bangId: c.id, pn: 1, rn: 1 }), 2);
+            const data = (d || {}).data || {};
+            // 有的榜（华语榜）干脆不给 img，就拿它第一首的专辑封面顶上。
+            const first = (data.musicList || [])[0] || {};
+            const img = image(data.img, "album") || image(first.pic || first.albumpic, "album");
+            if (!img) return false;
+            cache[c.id] = { img, at: now };
+            return true;
+          } catch {
+            return false;
+          }
+        })
+      )
+    );
+  }
+  if (done.some(Boolean)) save("chartCovers", cache);
+  const out = {};
+  for (const c of CHARTS) {
+    const held = cache[c.id];
+    if (held && held.img) out[c.id] = held.img;
+  }
+  return out;
+}
+
+// 站点的榜单在应用里是一张带封面的卡片。
+function chartLink(c, posters) {
+  const link = { title: c.name, page: `bang:${c.id}`, subtitle: t("Updated daily") };
+  if (posters && posters[c.id]) link.imageUrl = posters[c.id];
+  return link;
+}
+
 // ---------------------------------------------------------------- home
 
 async function hotWords(count) {
@@ -433,11 +483,12 @@ export async function home() {
   const words = await hotWords(12);
   const second = words[1] || words[0];
   const me = cookieMe();
-  const [chart, albums, own] = await Promise.all([
+  const [chart, albums, own, posters] = await Promise.all([
     chartPage("16", 1, 20).catch(() => ({ tracks: [] })),
     findAlbums(second, 0).catch(() => ({ items: [] })),
     // 登录之后这一排才是按账号算的推荐，没登录时站点给的是通用清单，索性不放。
     me ? rcmPlaylists().catch(() => []) : [],
+    chartPosters().catch(() => ({})),
   ]);
   remember(chart.tracks);
 
@@ -466,7 +517,7 @@ export async function home() {
     },
     {
       title: t("Charts"),
-      links: CHARTS.slice(0, 10).map((c) => ({ title: c.name, page: `bang:${c.id}`, subtitle: t("Updated daily") })),
+      links: CHARTS.slice(0, 10).map((c) => chartLink(c, posters)),
       morePage: "ranks",
     },
     {
@@ -504,10 +555,11 @@ export async function browse({ page }) {
     };
   }
   if (p === "ranks") {
+    const posters = await chartPosters().catch(() => ({}));
     return {
       title: t("Charts"),
       sections: [
-        { links: CHARTS.map((c) => ({ title: c.name, page: `bang:${c.id}`, subtitle: t("Updated daily") })) },
+        { links: CHARTS.map((c) => chartLink(c, posters)) },
       ],
     };
   }
