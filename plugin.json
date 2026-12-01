@@ -1,7 +1,7 @@
 {
   "id": "kuwo",
   "name": "Kuwo Music",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "minAppVersion": "0.1.20",
   "main": "index.js",
   "playback": "stream",
@@ -45,6 +45,11 @@
     {
       "builtin": "home",
       "title": "Recommend"
+    },
+    {
+      "title": "Audiobooks",
+      "page": "books",
+      "icon": "podcast"
     },
     {
       "builtin": "stations",

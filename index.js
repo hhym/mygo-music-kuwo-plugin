@@ -225,13 +225,20 @@ function artistList(name, ids) {
 }
 
 // Spoken word sits in the same search as music; it is not a single and only
-// crowds the list out.
+// crowds the list out. 听书 has a page of its own now, so the filter moved out
+// of toTrack and into the music search only: an audiobook album has to keep
+// its chapters.
 const AUDIOBOOK_RE =
   /听书|有声|广播剧|评书|小说|朗读|诵读|演播|有声书|FM|节目|相声|百家讲坛|评弹|课文|背诵|睡前故事/i;
 
 function isSpoken(...fields) {
   return AUDIOBOOK_RE.test(fields.map((f) => String(f || "")).join(" "));
 }
+
+// The raw search item, before it is a track: the filter has to see the names
+// the site sent, not the ones we shaped.
+const spokenItem = (x) =>
+  isSpoken(x.name || x.SONGNAME || x.songname, x.artist || x.ARTIST, x.album || x.ALBUM || x.falbum);
 
 // Search answers slowly under load; the same ask twice is cheaper than an
 // empty result.
@@ -248,7 +255,6 @@ function toTrack(x) {
   const artist = x.artist || x.ARTIST || "";
   const albumName = htmlDecode(x.album || x.ALBUM || x.falbum || x.FALBUM || "");
   if (!name) return null;
-  if (isSpoken(name, artist, albumName)) return null;
   const albumId = String(x.albumid || x.ALBUMID || x.albumId || "");
   const track = {
     id: rid,
@@ -312,8 +318,24 @@ async function findTracks(query, offset) {
   const d = await searchJSON(
     `${MSEARCH}?vipver=1&client=kt&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1&show_copyright_off=1&pn=${page}&rn=${PAGE}&all=${encodeURIComponent(query)}`
   );
-  const items = (d.abslist || []).map(toTrack).filter(Boolean);
+  const items = (d.abslist || []).filter((x) => !spokenItem(x)).map(toTrack).filter(Boolean);
   return { items, total: Number(d.TOTAL || items.length) };
+}
+
+// 听书那一页用的搜索：同一份结果，只留有声的那一半。
+async function findSpokenTracks(query, offset) {
+  const page = Math.floor(Number(offset || 0) / PAGE);
+  const d = await searchJSON(
+    `${MSEARCH}?vipver=1&client=kt&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1&show_copyright_off=1&pn=${page}&rn=${PAGE}&all=${encodeURIComponent(query)}`
+  );
+  const items = (d.abslist || []).filter((x) => spokenItem(x)).map(toTrack).filter(Boolean);
+  return { items, total: Number(d.TOTAL || items.length) };
+}
+
+// 一本听书就是一张专辑：章节是它的 tracks。书单按词搜出来就是书，不再
+// 二次筛：单田芳的书名多半不带「评书」两个字，筛一遍反而全没了。
+async function findBookAlbums(query, offset) {
+  return findAlbums(query, offset);
 }
 
 async function findAlbums(query, offset) {
@@ -363,7 +385,12 @@ export async function search({ query, kind, offset = 0 }) {
     return { playlists: r.items, more: r.total > page * PAGE + r.items.length };
   }
   if (kind === "tracks") {
-    const r = await findTracks(q, offset);
+    let r = await findTracks(q, offset);
+    // 搜「童林传」这类书时音乐那边一首不剩，就拿听书的回目顶上。
+    if (!r.items.length && !page) {
+      const spoken = await findSpokenTracks(q, offset).catch(() => ({ items: [] }));
+      if (spoken.items.length) r = spoken;
+    }
     remember(r.items);
     return { tracks: r.items, more: r.total > page * PAGE + r.items.length };
   }
@@ -464,6 +491,163 @@ function chartLink(c, posters) {
   return link;
 }
 
+// ---------------------------------------------------------------- audiobooks
+
+// 酷我没有给网页开听书频道，但听书的内容就在同一个曲库里：一本书是一张
+// 专辑，回目是它的 tracks，取流也走同一个 playUrl。所以这一页的书单靠
+// 搜索拼出来，进书以后章节照常播。
+const BOOK_GENRES = [
+  { title: "Storytelling", query: "评书" },
+  { title: "Xiangsheng", query: "相声" },
+  { title: "Audiobook novels", query: "有声小说" },
+  { title: "Bedtime stories", query: "睡前故事" },
+  { title: "Kids' stories", query: "儿童故事" },
+  { title: "History", query: "历史 有声" },
+  { title: "Mystery", query: "悬疑 有声小说" },
+  { title: "Fantasy", query: "玄幻 有声小说" },
+  { title: "Urban", query: "都市 有声小说" },
+  { title: "Talks & lectures", query: "百家讲坛" },
+];
+
+// 说书先生的书架：一个名字搜下去，出来的多是他的整本书。
+const STORYTELLERS = ["单田芳", "郭德纲", "刘兰芳", "袁阔成"];
+
+const SHELF_TTL = 6 * 60 * 60 * 1000;
+
+// 搜人名的结果里混着给这人写的歌、原声带和伴奏；书单不收这些。
+const MUSIC_ALBUM_RE = /歌|翻唱|伴奏|背景音乐|原声带|配乐|音乐$/i;
+const keepBook = (a) => !MUSIC_ALBUM_RE.test(a.name) && !a.artists.some((x) => /producer/i.test(x.name));
+
+// 这些搜索很贵（一次要等两三秒），书单又是几天不动的，存六个小时。
+async function shelfFor(query, want) {
+  const cache = load("bookShelves", {});
+  const held = cache[query];
+  const now = Date.now();
+  if (held && held.items && held.items.length && now - Number(held.at || 0) < SHELF_TTL) {
+    return held.items.filter(keepBook).slice(0, want || 12);
+  }
+  try {
+    const r = await once(() => findBookAlbums(query, 0), 2);
+    const items = r.items.slice(0, want || 12);
+    if (items.length) {
+      cache[query] = { items, at: now };
+      save("bookShelves", cache);
+      return items.filter(keepBook);
+    }
+  } catch {}
+  return held && held.items ? held.items.slice(0, want || 12) : [];
+}
+
+// 几位先生的书轮着排，免得头一屏全是一个人。搜人名也会搜出别人的合辑，
+// 所以只收书名带他名字的，或者艺人正好是他。
+async function storytellerShelf(want) {
+  const lists = await Promise.all(
+    STORYTELLERS.map(async (who) => {
+      const list = await shelfFor(who, 8).catch(() => []);
+      // 书名带他名字还不够，署名得是他本人（或者站点认不出的佚名）——
+      // 「郭德纲」这首歌就是别人写的。
+      const named = list.filter(
+        (a) => a.name.includes(who) && a.artists.every((x) => x.name === who || /unknown/i.test(x.name))
+      );
+      const credited = list.filter((a) => !a.name.includes(who) && a.artists.some((x) => x.name === who));
+      return named.concat(credited).slice(0, 4);
+    })
+  );
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < 4 && out.length < (want || 12); i++) {
+    for (const list of lists) {
+      const book = list[i];
+      if (!book || seen.has(book.id)) continue;
+      seen.add(book.id);
+      out.push(book);
+      if (out.length >= (want || 12)) break;
+    }
+  }
+  return out;
+}
+
+async function booksPage() {
+  const [story, novels, kids] = await Promise.all([
+    storytellerShelf(12).catch(() => []),
+    shelfFor("有声小说", 12).catch(() => []),
+    shelfFor("睡前故事", 8).catch(() => []),
+  ]);
+  return {
+    title: t("Audiobooks"),
+    subtitle: t("Books Kuwo keeps in its music library: pick a book, then a chapter"),
+    sections: [
+      {
+        title: t("Genres"),
+        links: BOOK_GENRES.map((g) => ({ title: t(g.title), page: `books:${encodeURIComponent(g.query)}` })),
+      },
+      { title: t("Storytellers"), albums: story, empty: t("Kuwo did not answer") },
+      { title: t("Audiobook novels"), albums: novels, empty: t("Kuwo did not answer") },
+      { title: t("Bedtime stories"), albums: kids },
+    ],
+  };
+}
+
+// 一个题材下的书：一页三十本，多的翻页。同一页再给一批单集——酷我的
+// 书页常常只挂一两回，真正的回目散在单曲里。
+async function bookGenrePage(query, pn) {
+  const r = await findBookAlbums(query, (pn - 1) * PAGE);
+  const sections = [{ albums: r.items, empty: t("Nothing found") }];
+  if (pn === 1) {
+    const episodes = await findSpokenTracks(query, 0).catch(() => ({ items: [] }));
+    if (episodes.items.length) {
+      remember(episodes.items);
+      sections.push({ title: t("Audiobook episodes"), tracks: episodes.items });
+    }
+  }
+  if (r.total > pn * PAGE) {
+    sections.push({
+      links: [{ title: t("Next page"), page: `books:${encodeURIComponent(query)}:${pn + 1}` }],
+    });
+  }
+  return {
+    title: query,
+    subtitle: t("Audiobooks"),
+    sections,
+  };
+}
+
+// 一本书：名字、封面、简介，回目一页一百回。
+const BOOK_RN = 100;
+
+async function bookPage(id, pn) {
+  const d = await once(() => wapi("album/albumInfo", { albumId: id, pn, rn: BOOK_RN }), 2);
+  const data = d.data || {};
+  const tracks = (data.musicList || []).map(toTrack).filter(Boolean);
+  if (!data.album && !tracks.length) throw fail("unavailable", t("No such album"));
+  remember(tracks);
+  const total = Number(data.total || tracks.length);
+  const sections = [{ tracks, empty: t("Kuwo did not answer") }];
+  // 有的书在专辑页只挂一两回（整本压成一条长音频，或者干脆没录全），
+  // 这时按书名再搜一遍单曲，把散着的回目接在后面。
+  if (pn === 1 && tracks.length <= 2) {
+    const plain = htmlDecode(data.album || "").replace(/[（(][^）)]*[）)]/g, "").trim();
+    const episodes = plain ? await findSpokenTracks(plain, 0).catch(() => ({ items: [] })) : { items: [] };
+    const extra = episodes.items.filter((x) => !tracks.some((y) => y.id === x.id));
+    if (extra.length) {
+      remember(extra);
+      sections.push({ title: t("Audiobook episodes"), subtitle: plain, tracks: extra });
+    }
+  }
+  if (total > pn * BOOK_RN) {
+    sections.push({
+      links: [{ title: t("Next page"), subtitle: `${pn + 1}`, page: `book:${id}:${pn + 1}` }],
+    });
+  }
+  return {
+    title: htmlDecode(data.album || t("Audiobooks")),
+    subtitle: artistList(data.artist, data.artistid).map((a) => a.name).join(" "),
+    imageUrl: image(data.pic, "album"),
+    description: htmlDecode(data.albuminfo || ""),
+    sections,
+  };
+}
+
 // ---------------------------------------------------------------- home
 
 async function hotWords(count) {
@@ -525,6 +709,12 @@ export async function home() {
         playlists: own.slice(0, 12),
         empty: t("Kuwo did not answer"),
       },
+      {
+        title: t("Audiobooks"),
+        subtitle: t("Storytelling, novels and bedtime stories, played chapter by chapter"),
+        links: BOOK_GENRES.slice(0, 6).map((g) => ({ title: t(g.title), page: `books:${encodeURIComponent(g.query)}` })),
+        morePage: "books",
+      },
     ],
   };
 }
@@ -541,6 +731,18 @@ async function rcmPlaylists() {
 
 export async function browse({ page }) {
   const p = String(page || "");
+  if (p === "books") return booksPage();
+  if (p.indexOf("books:") === 0) {
+    const rest = p.slice(6).split(":");
+    const query = decodeURIComponent(rest[0] || "").trim();
+    if (!query) throw fail("unavailable", t("No such page"));
+    return bookGenrePage(query, Math.max(1, Number(rest[1]) || 1));
+  }
+  if (p.indexOf("book:") === 0) {
+    const rest = p.slice(5).split(":");
+    if (!rest[0]) throw fail("unavailable", t("No such page"));
+    return bookPage(rest[0], Math.max(1, Number(rest[1]) || 1));
+  }
   if (p === "hot") {
     const words = await hotWords(24);
     return {
@@ -601,15 +803,28 @@ export async function browse({ page }) {
       findPlaylists(q, 0).catch(() => ({ items: [] })),
     ]);
     remember(tracks.items);
-    return {
-      title: q,
-      sections: [
-        { title: t("Songs"), tracks: tracks.items, empty: t("Nothing found") },
-        { title: t("Albums"), albums: albums.items },
-        { title: t("Artists"), artists: artists.items },
-        { title: t("Playlists"), playlists: playlists.items },
-      ],
-    };
+    const sections = [
+      { title: t("Songs"), tracks: tracks.items, empty: t("Nothing found") },
+      { title: t("Albums"), albums: albums.items },
+      { title: t("Artists"), artists: artists.items },
+      { title: t("Playlists"), playlists: playlists.items },
+    ];
+    // 搜的是书（或者音乐这边一首没找到）时，把听书那半边也摆出来：
+    // 书归书，回目归回目，别跟歌混在一列里。
+    if (isSpoken(q) || !tracks.items.length) {
+      const [books, chapters] = await Promise.all([
+        findBookAlbums(q, 0).catch(() => ({ items: [] })),
+        findSpokenTracks(q, 0).catch(() => ({ items: [] })),
+      ]);
+      if (chapters.items.length) remember(chapters.items);
+      if (books.items.length) {
+        sections.push({ title: t("Audiobooks"), albums: books.items });
+      }
+      if (chapters.items.length) {
+        sections.push({ title: t("Audiobook episodes"), tracks: chapters.items });
+      }
+    }
+    return { title: q, sections };
   }
   throw fail("unavailable", t("No such page"));
 }
@@ -618,9 +833,17 @@ export async function browse({ page }) {
 
 export async function album({ id }) {
   if (!id || String(id) === "0") throw fail("unavailable", t("No such album"));
-  const d = await wapi("album/albumInfo", { albumId: id, pn: 1, rn: PAGE });
+  // 一张听书专辑能有两三百回，一页三十回翻不过来，一次要一百回，最多要三页。
+  const d = await wapi("album/albumInfo", { albumId: id, pn: 1, rn: BOOK_RN });
   const data = d.data || {};
-  const tracks = (data.musicList || []).map(toTrack).filter(Boolean);
+  let tracks = (data.musicList || []).map(toTrack).filter(Boolean);
+  const total = Number(data.total || tracks.length);
+  for (let pn = 2; pn <= 3 && tracks.length && tracks.length < total; pn++) {
+    const more = await wapi("album/albumInfo", { albumId: id, pn, rn: BOOK_RN }).catch(() => null);
+    const list = ((more || {}).data || {}).musicList || [];
+    if (!list.length) break;
+    tracks = tracks.concat(list.map(toTrack).filter(Boolean));
+  }
   if (!data.album && !tracks.length) throw fail("unavailable", t("No such album"));
   remember(tracks);
   const albumId = String(id);
