@@ -25,5 +25,13 @@
   "Fallback format": "备用格式",
   "The web play url is MP3. When Kuwo refuses it, the plugin asks the anti server for MP3, or for AAC if you pick it here.": "网页播放地址是 MP3。酷我拒绝时插件改问反盗链服务器要 MP3；在这里选 AAC 则先要 AAC。",
   "MP3": "MP3",
-  "AAC": "AAC"
+  "AAC": "AAC",
+  "Recommended for you": "为你推荐",
+  "Signed in as": "登录账号",
+  "Kuwo account": "酷我账号",
+  "This version of the app can't show a sign-in window. Paste the cookie into Settings.": "这个版本的应用不能弹登录窗口，请在设置里粘贴 Cookie",
+  "The sign-in window didn't finish. Try again, or paste the cookie into Settings.": "登录窗口没走完，可以重试一次，或把浏览器里的 Cookie 粘到设置里",
+  "The window closed before the scan was done. Open it again and scan the code with WeChat.": "窗口关得太早，还没等到扫码完成：请重新打开登录窗口，用微信扫码",
+  "Cookie": "Cookie",
+  "扫码登录失败时，把浏览器里 www.kuwo.cn 的 Cookie 粘到这里（要含 userid）": "扫码登录失败时，把浏览器里 www.kuwo.cn 的 Cookie 粘到这里（要含 userid）"
 }

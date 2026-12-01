@@ -1,7 +1,7 @@
 {
   "id": "kuwo",
   "name": "Kuwo Music",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minAppVersion": "0.1.20",
   "main": "index.js",
   "playback": "stream",
@@ -19,22 +19,53 @@
   },
   "settings": [
     {
+      "key": "cookie",
+      "label": "Cookie",
+      "type": "password",
+      "help": "扫码登录失败时，把浏览器里 www.kuwo.cn 的 Cookie 粘到这里（要含 userid）"
+    },
+    {
       "key": "format",
       "label": "Fallback format",
       "help": "The web play url is MP3. When Kuwo refuses it, the plugin asks the anti server for MP3, or for AAC if you pick it here.",
       "type": "select",
       "options": [
-        { "value": "mp3", "label": "MP3" },
-        { "value": "aac", "label": "AAC" }
+        {
+          "value": "mp3",
+          "label": "MP3"
+        },
+        {
+          "value": "aac",
+          "label": "AAC"
+        }
       ]
     }
   ],
   "navigation": [
-    { "builtin": "home" },
-    { "title": "Charts", "page": "ranks", "icon": "chart" },
-    { "title": "Hot searches", "page": "hot", "icon": "search" },
-    { "builtin": "liked", "title": "Liked songs" },
-    { "builtin": "savedAlbums", "title": "Saved albums" },
-    { "builtin": "stations", "title": "Stations" }
+    {
+      "builtin": "home"
+    },
+    {
+      "title": "Charts",
+      "page": "ranks",
+      "icon": "chart"
+    },
+    {
+      "title": "Hot searches",
+      "page": "hot",
+      "icon": "search"
+    },
+    {
+      "builtin": "liked",
+      "title": "Liked songs"
+    },
+    {
+      "builtin": "savedAlbums",
+      "title": "Saved albums"
+    },
+    {
+      "builtin": "stations",
+      "title": "Stations"
+    }
   ]
 }

@@ -51,11 +51,66 @@ function timeout() {
   }
 }
 
+// ---------------------------------------------------------------- cookie
+
+// One Cookie header, the way the site's own pages send it. Kept in storage so
+// a scan lasts across restarts; the setting is the way in when the window
+// can't be shown or the scan keeps failing.
+const COOKIE_KEY = "cookie";
+let cookieMemo;
+// After signing out the cookie in Settings is not to be picked up again this
+// run; the next start clears it.
+let skipSetting = false;
+
+function cookieOf() {
+  if (cookieMemo === undefined) {
+    let stored = "";
+    try {
+      stored = typeof host !== "undefined" && host.storage ? host.storage.get(COOKIE_KEY) || "" : "";
+    } catch {
+      stored = "";
+    }
+    stored = String(stored).trim();
+    if (!stored && !skipSetting && typeof host !== "undefined" && host.setting) {
+      stored = String(host.setting("cookie") || "").trim();
+    }
+    cookieMemo = stored;
+  }
+  return cookieMemo;
+}
+
+function saveCookie(cookie) {
+  cookieMemo = String(cookie || "").trim();
+  skipSetting = false;
+  if (!cookieMemo) return;
+  try {
+    if (typeof host !== "undefined" && host.storage) host.storage.set(COOKIE_KEY, cookieMemo);
+  } catch {
+    // 存不下就只留这一次会话的
+  }
+}
+
+function clearCookie() {
+  cookieMemo = "";
+  try {
+    if (typeof host !== "undefined" && host.storage) host.storage.remove(COOKIE_KEY);
+  } catch {
+    // 本来就没有
+  }
+}
+
+function cookieValue(cookie, name) {
+  const m = String(cookie || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]*)"));
+  return m ? m[1] : "";
+}
+
 async function request(url, headers) {
+  const cookie = cookieOf();
   const init = {
     headers: {
       "User-Agent": UA,
       Referer: "https://www.kuwo.cn/",
+      ...(cookie ? { Cookie: cookie } : {}),
       ...(headers || {}),
     },
   };
@@ -377,41 +432,65 @@ async function hotWords(count) {
 export async function home() {
   const words = await hotWords(12);
   const second = words[1] || words[0];
-  const [chart, albums] = await Promise.all([
+  const me = cookieMe();
+  const [chart, albums, own] = await Promise.all([
     chartPage("16", 1, 20).catch(() => ({ tracks: [] })),
     findAlbums(second, 0).catch(() => ({ items: [] })),
+    // 登录之后这一排才是按账号算的推荐，没登录时站点给的是通用清单，索性不放。
+    me ? rcmPlaylists().catch(() => []) : [],
   ]);
   remember(chart.tracks);
+
+  const sections = [
+    {
+      title: t("Hot songs"),
+      subtitle: chartName("16"),
+      tracks: chart.tracks.slice(0, 20),
+      pageTitle: chartName("16"),
+      morePage: "bang:16",
+      empty: t("Kuwo did not answer"),
+    },
+  ];
+  if (own.length) {
+    sections.push({
+      title: t("Recommended for you"),
+      subtitle: me.name ? `${t("Signed in as")} ${me.name}` : "",
+      playlists: own.slice(0, 12),
+    });
+  }
+  sections.push(
+    {
+      title: t("Hot searches"),
+      links: words.slice(0, 10).map((w) => ({ title: w, page: `search:${w}` })),
+      morePage: "hot",
+    },
+    {
+      title: t("Charts"),
+      links: CHARTS.slice(0, 10).map((c) => ({ title: c.name, page: `bang:${c.id}`, subtitle: t("Updated daily") })),
+      morePage: "ranks",
+    },
+    {
+      title: t("Albums"),
+      albums: albums.items.slice(0, 12),
+      morePage: `search:${second}`,
+    }
+  );
 
   return {
     title: t("Kuwo Music"),
     subtitle: t("Charts, search and playlists, straight from Kuwo"),
-    sections: [
-      {
-        title: t("Hot songs"),
-        subtitle: chartName("16"),
-        tracks: chart.tracks.slice(0, 20),
-        pageTitle: chartName("16"),
-        morePage: "bang:16",
-        empty: t("Kuwo did not answer"),
-      },
-      {
-        title: t("Hot searches"),
-        links: words.slice(0, 10).map((w) => ({ title: w, page: `search:${w}` })),
-        morePage: "hot",
-      },
-      {
-        title: t("Charts"),
-        links: CHARTS.slice(0, 10).map((c) => ({ title: c.name, page: `bang:${c.id}`, subtitle: t("Updated daily") })),
-        morePage: "ranks",
-      },
-      {
-        title: t("Albums"),
-        albums: albums.items.slice(0, 12),
-        morePage: `search:${second}`,
-      },
-    ],
+    sections,
   };
+}
+
+// 站点首页那一排「推荐歌单」；带上账号的 loginUid / loginSid 才是个人的。
+async function rcmPlaylists() {
+  const me = cookieMe();
+  const d = await wapi("rcm/index/playlist", {
+    loginUid: me ? me.id : 0,
+    loginSid: me ? me.sid : "",
+  });
+  return (((d || {}).data || {}).list || []).map(toPlaylist).filter(Boolean);
 }
 
 export async function browse({ page }) {
@@ -737,3 +816,99 @@ export async function stationNext({ id }) {
   remember(r.tracks);
   return r.tracks;
 }
+
+/* ---------------- 账号（微信扫码登录） ---------------- */
+
+// 酷我网页版用微信开放平台的扫码页，参数照抄站点自己的 bundle（wxLogin 函数）：
+// appid=wx41c1275bb3e28427、scope=snsapi_login，回跳先落到 i.kuwo.cn 的
+// WeixinCallback.jsp，它把 code 换成 res 再甩回 www.kuwo.cn/callback。
+// 那个页面由站点的服务端渲染直接种下登录 Cookie（userid / sid / username / pic3 …），
+// 页面里那句 window.close() 对「应用自己开的窗口」不起作用，所以窗口会一直开着，
+// 等 Cookie 齐了由应用来关——这也是这里能用 webSignIn 的原因。
+const SIGNIN_CALLBACK = "https://www.kuwo.cn/callback";
+const SIGNIN_BACK = "http://i.kuwo.cn/US/platform/WeixinCallback.jsp?f=web&callbackUrl=" + encodeURIComponent(SIGNIN_CALLBACK);
+const SIGNIN_PAGE =
+  "https://open.weixin.qq.com/connect/qrconnect?appid=wx41c1275bb3e28427&response_type=code&scope=snsapi_login&redirect_uri=" +
+  encodeURIComponent(SIGNIN_BACK);
+
+const decode = (s) => {
+  const v = String(s == null ? "" : s).trim();
+  if (!v) return "";
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
+};
+
+// 登录态全在这几条 Cookie 里：userid 是站点自己判断「登没登录」的那一条
+// （bundle 里就是 coin = cookie("userid")），sid 是会话，username / pic3 是昵称和头像。
+// 站点没有给网页端留一个「问我是谁」的接口，所以这里只认 Cookie 本身，
+// 不再多跑一趟网络——过期与否，等下一次取数被站点拒了自然会露出来。
+function cookieMe() {
+  const cookie = cookieOf();
+  const id = cookieValue(cookie, "userid");
+  if (!id || id === "0") return null;
+  const name = decode(cookieValue(cookie, "username"));
+  const pic = decode(cookieValue(cookie, "pic3"));
+  return {
+    id: String(id),
+    name: name || t("Kuwo account"),
+    imageUrl: /^https?:\/\//i.test(pic) ? pic : undefined,
+    sid: decode(cookieValue(cookie, "sid")),
+  };
+}
+
+const meOut = (me) => (me ? { id: me.id, name: me.name, imageUrl: me.imageUrl } : null);
+
+export async function signIn() {
+  // 本机已经有一条（上次扫的，或设置里贴的）：先当它是好的，别逼用户再扫一次。
+  const existing = cookieMe();
+  if (existing) return meOut(existing);
+
+  if (typeof host === "undefined" || typeof host.webSignIn !== "function") {
+    throw fail("setup", t("This version of the app can't show a sign-in window. Paste the cookie into Settings."));
+  }
+
+  let cookie = "";
+  try {
+    const res = await host.webSignIn({
+      url: SIGNIN_PAGE,
+      cookiesOf: "https://www.kuwo.cn/",
+      until: ["userid"],
+      userAgent: UA,
+    });
+    cookie = String((res && res.cookie) || "").trim();
+  } catch (e) {
+    const detail = e && e.message ? `（${e.message}）` : "";
+    throw fail(
+      "setup",
+      t("The sign-in window didn't finish. Try again, or paste the cookie into Settings.") + detail
+    );
+  }
+  if (!cookie || !cookieValue(cookie, "userid")) {
+    throw fail(
+      "setup",
+      t("The window closed before the scan was done. Open it again and scan the code with WeChat.")
+    );
+  }
+
+  saveCookie(cookie);
+  return meOut(cookieMe());
+}
+
+export async function account() {
+  const me = cookieMe();
+  if (!me) {
+    // 没有 userid 的那条别再留着，免得每一页都白带一趟
+    if (cookieOf()) clearCookie();
+    return null;
+  }
+  return meOut(me);
+}
+
+export function signOut() {
+  clearCookie();
+  skipSetting = true;
+}
+

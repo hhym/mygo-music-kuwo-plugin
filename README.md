@@ -3,7 +3,7 @@
 按 [egoist/mygo-music](https://github.com/egoist/mygo-music) 插件规范写的酷我音乐音源：
 一个文件夹、一份 `plugin.json`、一个 `index.js`，无构建、跨平台。
 
-当前版本 **1.1.0**。
+当前版本 **1.2.0**。
 
 ## 安装
 
@@ -28,6 +28,15 @@
 | 收藏 / 收藏歌单 / 关注歌手 / 最近播放 | 插件自己的 `host.storage` |
 | 电台 | 榜单当“频率”，每次下一首取该榜随机一页 |
 
+### 版本 1.2.0 相比 1.1.0
+
+- 新增**微信扫码登录**（`signIn` / `account` / `signOut`）：登录窗口直接开酷我网页版用的那个
+  微信开放平台扫码页，回跳到 `www.kuwo.cn/callback`，由站点的服务端渲染种下 `userid` 等 Cookie；
+  Cookie 存在插件 storage 里，之后每一趟取数都带上。
+- 登录后首页多一排 **为你推荐**（`rcm/index/playlist` 带 `loginUid` / `loginSid`，没登录时站点给的是通用清单）。
+- 设置里多一项 **Cookie**，扫码窗口开不出来或反复失败时，可以把浏览器里 www.kuwo.cn 的 Cookie 粘进去（要含 `userid`）。
+- 收藏 / 收藏歌单 / 关注歌手 / 最近播放**仍然在本地**：酷我网页端没有对外的「我的收藏」接口，这一段没变。
+
 ### 版本 1.1.0 相比 1.0.0
 
 1.0.0 只能做“搜索 + 专辑 + 歌手 + 单曲播放”，歌单曲目、排行榜、歌手全量歌曲都拿不到。
@@ -38,6 +47,30 @@
 - 导航新增 **Charts** 页，首页第一屏换成热歌榜（更实在），热搜词退为第二个入口；
 - 设置项从“播放格式”改为 **备用格式**：首选流已固定为网页播放器的 MP3，只有兜底时才按这里选 MP3 / AAC。
 
+## 账号（微信扫码登录）
+
+酷我网页版的登录按钮开的是 `open.weixin.qq.com/connect/qrconnect?appid=wx41c1275bb3e28427&scope=snsapi_login`，
+回跳参数照抄站点自己的 bundle（`wxLogin`）：微信 → `i.kuwo.cn/US/platform/WeixinCallback.jsp?f=web&callbackUrl=<www.kuwo.cn/callback>`，
+酷我把 code 换成 `res` 再甩回 `www.kuwo.cn/callback`。**这个页面由服务端渲染直接种 Cookie**，不靠 JS，
+页面里那句 `window.close()` 对应用自己开的窗口无效，所以窗口会一直开着，等 `userid` 到了由应用关掉。
+
+| 项 | 值 |
+| --- | --- |
+| 窗口地址 | `https://open.weixin.qq.com/connect/qrconnect?appid=wx41c1275bb3e28427&response_type=code&scope=snsapi_login&redirect_uri=<i.kuwo.cn 回跳>` |
+| Cookie 取自 | `https://www.kuwo.cn/` |
+| 等到齐的 Cookie | `userid`（站点自己的 bundle 就是拿这条判断登没登录） |
+| 登录后 Cookie 里有的 | `userid`、`sid`、`username`、`pic3`、`logintype`、`t3`、`t3kwid`、`uname3`、`websid` |
+| `account()` 从哪来 | 只解析 Cookie 本身（`userid` / `username` / `pic3`），不再多跑网络 |
+
+三层失败文案分得开：
+
+1. **窗口没走完 / 关太早**：`登录窗口没走完，可以重试一次，或把浏览器里的 Cookie 粘到设置里`，后面附原始原因；
+2. **窗口关了但没拿到 `userid`**：`窗口关得太早，还没等到扫码完成：请重新打开登录窗口，用微信扫码`；
+3. 应用版本没有 `webSignIn`（低于 0.1.4）：提示去设置里粘 Cookie。
+
+`account()` 发现 Cookie 里没有 `userid` 就当没登录，并当场清掉；`signOut()` 清 storage，
+并把设置里那条旧 Cookie 在本次运行里也不再捡（避免登出后又自己登回去）。
+
 ## 两个实现上的坑
 
 1. **主机名写错就永远“非法”**。`www.kuwo.cn/api/www/*` 恒回
@@ -46,7 +79,7 @@
    而且只要一个前端自己生成的 uuid 当 `reqId`，外加
    `httpsStatus=1&plat=web_www&from=`，**不需要登录、不需要 csrf、不需要 cookie**。
    这也是先前误判“必须登录”的根源：浏览器里能成功，是因为它自带会话；curl 打在 `www` 上就死。
-   顺带说明：**微信扫码登录对插件毫无帮助**，卡的是域名不是身份。
+   顺带说明：**1.1.0 时扫码登录救不了这一条**——卡的是域名不是身份；1.2.0 加登录是为了账号本身（见下）。
 2. **`mobi=1` 不能省**。不带它，`search.kuwo.cn/r.s` 返回单引号伪 JSON（`{'PN':'0',...}`），
    `JSON.parse` 直接失败；带上就是严格双引号 JSON。`parse()` 里仍留了一层容错转换。
 
@@ -100,7 +133,7 @@
 ## 已知边界
 
 - **FLAC / VIP 曲目**：`playUrl` 给的是普通 MP3；`anti.s` 对 flac 恒 `refuse request!`。要 FLAC 得先有会员会话，插件不做。
-- **登录、云收藏、评论**：仍然没有接口。收藏与“我喜欢”都存在插件自己的 storage 里。
+- **云收藏、评论**：酷我网页端没有对外的「我的收藏 / 我的歌单」接口，登录也拿不到；收藏与“我喜欢”仍存在插件自己的 storage 里。登录只影响取数时带的 Cookie（账号态）与首页推荐。
 - **听书 / 广播剧 / 相声**：搜索里混着的这类按关键词过滤掉（`听书|有声|广播剧|评书|小说|…`），插件只做音乐。
 - **歌单只取前 100 首**（`rn=100` 一次拿完，避免打开时连打多页）。
 
@@ -112,6 +145,9 @@ mygo-music-kuwo-plugin/
 ├── index.js             # 全部导出
 ├── locales/
 │   └── zh-CN.json       # 英文原文 → 中文
+├── tests/
+│   ├── harness.mjs      # 用假的 host 在 Node 里跑 index.js
+│   └── login.mjs        # 扫码登录 / Cookie / 登出
 └── README.md
 ```
 
@@ -119,7 +155,8 @@ mygo-music-kuwo-plugin/
 
 `home`、`browse`、`search`、`suggest`、`album`、`artist`、`playlist`、`playlists`、
 `savePlaylist`、`lyrics`、`stream`、`recent`、`played`、`liked`、`isLiked`、`like`、
-`savedAlbums`、`saveAlbum`、`followArtist`、`stations`、`stationNext`。
+`savedAlbums`、`saveAlbum`、`followArtist`、`stations`、`stationNext`、
+`signIn`、`account`、`signOut`。
 
 `browse` 支持的 page：`hot`、`ranks`、`bang:<bangId>`、`search:<关键词>`。
 
@@ -140,7 +177,7 @@ wapi 直接给完整 URL（`https://img2.kuwo.cn/star/albumcover/500/…`），�
 ```js
 globalThis.host = {
   t: (s) => s,
-  setting: (k) => (k === "format" ? "mp3" : undefined),
+  setting: (k) => (k === "format" ? "mp3" : ""),
   storage: { get: () => null, set: () => {}, remove: () => {} },
 };
 const m = await import("./index.js");
@@ -149,6 +186,12 @@ console.log(await m.search({ query: "周杰伦", kind: "tracks", offset: 0 }));
 console.log(await m.playlist({ id: "3720681210" }));
 console.log(await m.browse({ page: "bang:16" }));
 console.log(await m.stream({ id: "228908" }));
+```
+
+登录那段用假的宿主跑，不需要真的扫码：
+
+```sh
+node --experimental-vm-modules tests/login.mjs
 ```
 
 ## 发布
