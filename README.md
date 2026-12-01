@@ -3,7 +3,7 @@
 按 [egoist/mygo-music](https://github.com/egoist/mygo-music) 插件规范写的酷我音乐音源：
 一个文件夹、一份 `plugin.json`、一个 `index.js`，无构建、跨平台。
 
-当前版本 **1.4.0**。
+当前版本 **1.4.1**。
 
 ## 安装
 
@@ -29,6 +29,17 @@
 | 电台 | 榜单当“频率”，每次下一首取该榜随机一页 |
 | **听书**：题材分类、名家书场、有声小说、睡前故事 | 专辑搜索（一本书一张专辑，回目是它的曲目） |
 | 听书页：书的回目、封面、简介，一次一百回、可翻页 | `wapi.kuwo.cn/api/www/album/albumInfo?albumId=…` |
+
+### 版本 1.4.1：账号名
+
+微信扫码登录写下的 Cookie 里**没有 `username`**，昵称在 `uname3` 里、而且是站点老式的 `%uXXXX` 转义
+（`decodeURIComponent` 见到 `%u` 直接抛错），所以账号一直顶着兜底的「酷我账号」四个字，问候语也成了
+「下午好，酷我账号」。这一版：
+
+- 昵称依次认 `username` → `uname3` → `nickname`，先解 `%uXXXX` 再走 `decodeURIComponent`，
+  顺带剥掉 `pic3` 外层那对引号（不然头像的 `https://` 判断过不去）；
+- 会话号 `sid` 缺失时用 `websid` 顶上（微信登录只写这一条）；
+- 三条都补齐了测试（`tests/login.mjs` 第 7、8 组）。
 
 ### 版本 1.4.0：听书
 
@@ -105,8 +116,11 @@
 | 窗口地址 | `https://open.weixin.qq.com/connect/qrconnect?appid=wx41c1275bb3e28427&response_type=code&scope=snsapi_login&redirect_uri=<i.kuwo.cn 回跳>` |
 | Cookie 取自 | `https://www.kuwo.cn/` |
 | 等到齐的 Cookie | `userid`（站点自己的 bundle 就是拿这条判断登没登录） |
-| 登录后 Cookie 里有的 | `userid`、`sid`、`username`、`pic3`、`logintype`、`t3`、`t3kwid`、`uname3`、`websid` |
-| `account()` 从哪来 | 只解析 Cookie 本身（`userid` / `username` / `pic3`），不再多跑网络 |
+| 登录后 Cookie 里实际有 | 微信扫码只写 `userid`、`t3`、`t3kwid`、`uname3`、`pic3`、`websid`（网页版登录才有 `username` / `sid`） |
+| `account()` 从哪来 | 只解析 Cookie 本身：`userid` 认登录，昵称取 `username` → `uname3` → `nickname`，头像取 `pic3`，会话号 `sid` → `websid`；不再多跑网络 |
+
+`uname3` 是 URL 编码的中文昵称，且可能是 `%uXXXX` 这种老式转义（`decodeURIComponent` 见到 `%u` 会抛错），
+插件先换字符再解码；`pic3` 外层常有引号，一并剥掉。
 
 三层失败文案分得开：
 

@@ -1125,13 +1125,20 @@ const SIGNIN_PAGE =
   encodeURIComponent(SIGNIN_BACK);
 
 const decode = (s) => {
-  const v = String(s == null ? "" : s).trim();
+  let v = String(s == null ? "" : s).trim();
   if (!v) return "";
-  try {
-    return decodeURIComponent(v);
-  } catch {
-    return v;
+  // 微信登录写下的 nickname 是站点老式的 %uXXXX 转义（uname3），
+  // decodeURIComponent 见到 %u 会直接抛错，所以先把它换成字符。
+  if (/%u[0-9a-fA-F]{4}/.test(v)) {
+    v = v.replace(/%u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
   }
+  try {
+    v = decodeURIComponent(v);
+  } catch {
+    // 已经是明文，原样用
+  }
+  // pic3 偶尔带一层引号
+  return v.replace(/^["']+|["']+$/g, "").trim();
 };
 
 // 登录态全在这几条 Cookie 里：userid 是站点自己判断「登没登录」的那一条
@@ -1142,13 +1149,20 @@ function cookieMe() {
   const cookie = cookieOf();
   const id = cookieValue(cookie, "userid");
   if (!id || id === "0") return null;
-  const name = decode(cookieValue(cookie, "username"));
-  const pic = decode(cookieValue(cookie, "pic3"));
+  // 网页版登录写 username，微信扫码只写 uname3（URL 编码的昵称）——两个都认，
+  // 否则账号只能顶着「酷我账号」四个字。
+  const name =
+    decode(cookieValue(cookie, "username")) ||
+    decode(cookieValue(cookie, "uname3")) ||
+    decode(cookieValue(cookie, "nickname"));
+  const pic = decode(cookieValue(cookie, "pic3")) || decode(cookieValue(cookie, "headimg"));
+  // 微信登录也没给 sid，会话号在 websid 里；两处都试。
+  const sid = decode(cookieValue(cookie, "sid")) || decode(cookieValue(cookie, "websid"));
   return {
     id: String(id),
     name: name || t("Kuwo account"),
     imageUrl: /^https?:\/\//i.test(pic) ? pic : undefined,
-    sid: decode(cookieValue(cookie, "sid")),
+    sid,
   };
 }
 

@@ -120,3 +120,30 @@ const cookieOf = (obj) => Object.entries(obj).map(([k, v]) => `${k}=${v}`).join(
 }
 
 console.log("login ok");
+
+// 7. 微信扫码写下的 Cookie 只有 uname3（%uXXXX 转义）和 websid，没有 username / sid：
+//    账号名要从 uname3 认出来，头像那层引号也要剥掉。
+{
+  const wechat = [
+    "pic3=%22https%3A%2F%2Fimg1.kuwo.cn%2Fstar%2Fstarheads%2F500%2F12.jpg%22",
+    "t3=weixin",
+    "t3kwid=53354152",
+    "uname3=%u8D5E%u6210",
+    "userid=53354152",
+    "websid=20650292802",
+  ].join("; ");
+  const { api } = await load({ storage: { cookie: wechat } });
+  const who = await api.account();
+  assert.equal(who.id, "53354152");
+  assert.equal(who.name, "赞成");
+  assert.equal(who.imageUrl, "https://img1.kuwo.cn/star/starheads/500/12.jpg");
+}
+
+// 8. 昵称是 %uXXXX 与普通百分号编码混着写的，也能解
+{
+  const { api } = await load({
+    storage: { cookie: "userid=1; uname3=%u8D5E%E8%BF%99%E4%B8%AA" },
+  });
+  const who = await api.account();
+  assert.equal(who.name, "赞这个");
+}
