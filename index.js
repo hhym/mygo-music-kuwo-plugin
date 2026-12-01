@@ -480,57 +480,52 @@ async function hotWords(count) {
 }
 
 export async function home() {
-  const words = await hotWords(12);
-  const second = words[1] || words[0];
+  // 照酷我客户端的「推荐」页排：每日推荐、新歌、榜单、电台，最后是推荐歌单。
   const me = cookieMe();
-  const [chart, albums, own, posters] = await Promise.all([
+  const [chart, fresh, own, posters] = await Promise.all([
     chartPage("16", 1, 20).catch(() => ({ tracks: [] })),
-    findAlbums(second, 0).catch(() => ({ items: [] })),
-    // 登录之后这一排才是按账号算的推荐，没登录时站点给的是通用清单，索性不放。
-    me ? rcmPlaylists().catch(() => []) : [],
+    chartPage("17", 1, 20).catch(() => ({ tracks: [] })),
+    rcmPlaylists().catch(() => []),
     chartPosters().catch(() => ({})),
   ]);
-  remember(chart.tracks);
-
-  const sections = [
-    {
-      title: t("Hot songs"),
-      subtitle: chartName("16"),
-      tracks: chart.tracks.slice(0, 20),
-      pageTitle: chartName("16"),
-      morePage: "bang:16",
-      empty: t("Kuwo did not answer"),
-    },
-  ];
-  if (own.length) {
-    sections.push({
-      title: t("Recommended for you"),
-      subtitle: me.name ? `${t("Signed in as")} ${me.name}` : "",
-      playlists: own.slice(0, 12),
-    });
-  }
-  sections.push(
-    {
-      title: t("Hot searches"),
-      links: words.slice(0, 10).map((w) => ({ title: w, page: `search:${w}` })),
-      morePage: "hot",
-    },
-    {
-      title: t("Charts"),
-      links: CHARTS.slice(0, 10).map((c) => chartLink(c, posters)),
-      morePage: "ranks",
-    },
-    {
-      title: t("Albums"),
-      albums: albums.items.slice(0, 12),
-      morePage: `search:${second}`,
-    }
-  );
+  remember(chart.tracks.concat(fresh.tracks));
 
   return {
     title: t("Kuwo Music"),
     subtitle: t("Charts, search and playlists, straight from Kuwo"),
-    sections,
+    sections: [
+      {
+        title: t("Daily recommendation"),
+        subtitle: chartName("16"),
+        tracks: chart.tracks.slice(0, 20),
+        pageTitle: t("Daily recommendation"),
+        morePage: "bang:16",
+        empty: t("Kuwo did not answer"),
+      },
+      {
+        title: t("New songs"),
+        subtitle: t("Updated daily"),
+        tracks: fresh.tracks.slice(0, 20),
+        pageTitle: t("New songs"),
+        morePage: "bang:17",
+      },
+      {
+        title: t("Charts"),
+        links: CHARTS.slice(0, 8).map((c) => chartLink(c, posters)),
+        morePage: "ranks",
+      },
+      {
+        title: t("Radio"),
+        subtitle: t("A chart as a station: what it plays next is another page of it"),
+        stations: await stations(),
+      },
+      {
+        title: t("Recommended playlists"),
+        subtitle: me ? `${t("Signed in as")} ${me.name}` : "",
+        playlists: own.slice(0, 12),
+        empty: t("Kuwo did not answer"),
+      },
+    ],
   };
 }
 
@@ -552,6 +547,29 @@ export async function browse({ page }) {
       title: t("Hot searches"),
       subtitle: t("What people look for on Kuwo now"),
       sections: [{ links: words.map((w) => ({ title: w, page: `search:${w}` })) }],
+    };
+  }
+  if (p === "more") {
+    const words = await hotWords(12);
+    const posters = await chartPosters().catch(() => ({}));
+    return {
+      title: t("More"),
+      sections: [
+        { title: t("Hot searches"), links: words.map((w) => ({ title: w, page: `search:${w}` })) },
+        { title: t("Charts"), links: CHARTS.map((c) => chartLink(c, posters)) },
+      ],
+    };
+  }
+  if (p === "lists") {
+    return {
+      title: t("My playlists"),
+      sections: [{ title: t("My playlists"), playlists: savedPlaylistsNow(), empty: t("No playlists yet") }],
+    };
+  }
+  if (p === "recent") {
+    return {
+      title: t("Recently played"),
+      sections: [{ title: t("Recently played"), tracks: await recent(), empty: t("Nothing played yet") }],
     };
   }
   if (p === "ranks") {

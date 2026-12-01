@@ -3,7 +3,7 @@
 按 [egoist/mygo-music](https://github.com/egoist/mygo-music) 插件规范写的酷我音乐音源：
 一个文件夹、一份 `plugin.json`、一个 `index.js`，无构建、跨平台。
 
-当前版本 **1.2.1**。
+当前版本 **1.3.0**。
 
 ## 安装
 
@@ -27,6 +27,25 @@
 | 播放 | `wapi.kuwo.cn/api/v1/www/music/playUrl?mid=…` → 真 MP3 直链，失败再退 `antiserver.kuwo.cn/anti.s` |
 | 收藏 / 收藏歌单 / 关注歌手 / 最近播放 | 插件自己的 `host.storage` |
 | 电台 | 榜单当“频率”，每次下一首取该榜随机一页 |
+
+### 版本 1.3.0：按酷我客户端的版式重排
+
+侧栏与首页都改成酷我客户端的样子，能力集合没变，只是摆法不同：
+
+| 侧栏 | 对应 |
+| --- | --- |
+| 推荐 | 首页（`home`） |
+| 电台 | 内置 `stations`：4 个榜单当频率 |
+| 排行 | `browse` 的 `ranks`，17 个榜，卡片带封面 |
+| 更多 | `browse` 的 `more`：热搜词 + 全部榜单 |
+| 我的喜欢 | 内置 `liked`（本地库） |
+| 收藏专辑 | 内置 `savedAlbums`（本地库） |
+| 自建歌单 | `browse` 的 `lists`（本地保存的歌单） |
+| 最近播放 | `browse` 的 `recent`（本地记录） |
+
+「推荐」页从上到下：**每日推荐**（热歌榜 20 首）→ **新歌速递**（新歌榜 20 首）→ **排行榜**（带封面的卡片，点「更多」进全榜）→ **电台**（4 个榜当频率）→ **推荐歌单**（`rcm/index/playlist`，登录后按账号算，未登录是通用清单）。
+
+客户端侧栏里还有**下载管理、本地音乐、我的云盘、HiFi 发烧音乐**，这四项不进来：前三个是应用自己的功能，插件管不到；HiFi 要无损/会员直链，`playUrl` 给的仍是普通 MP3，硬做只会是个空入口。
 
 ### 版本 1.2.1
 
@@ -164,7 +183,7 @@ mygo-music-kuwo-plugin/
 `savedAlbums`、`saveAlbum`、`followArtist`、`stations`、`stationNext`、
 `signIn`、`account`、`signOut`。
 
-`browse` 支持的 page：`hot`、`ranks`、`bang:<bangId>`、`search:<关键词>`。
+`browse` 支持的 page：`hot`、`ranks`、`more`、`lists`、`recent`、`bang:<bangId>`、`search:<关键词>`。
 
 ## 权限
 

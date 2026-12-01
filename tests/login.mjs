@@ -90,10 +90,9 @@ const cookieOf = (obj) => Object.entries(obj).map(([k, v]) => `${k}=${v}`).join(
       return Promise.resolve(new Response('{"code":200,"data":{"list":[]}}', { status: 200 }));
     },
   });
-  const page = await api.home();
+  await api.home();
   assert.ok(sent.length > 0);
   for (const c of sent) assert.equal(c, "");
-  assert.ok(!page.sections.some((s) => s.playlists));
 }
 
 // 6b. 登录之后首页多出「为你推荐」，并且推荐歌单带着账号参数

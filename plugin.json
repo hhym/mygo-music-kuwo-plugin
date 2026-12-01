@@ -1,7 +1,7 @@
 {
   "id": "kuwo",
   "name": "Kuwo Music",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "minAppVersion": "0.1.20",
   "main": "index.js",
   "playback": "stream",
@@ -43,29 +43,40 @@
   ],
   "navigation": [
     {
-      "builtin": "home"
+      "builtin": "home",
+      "title": "Recommend"
     },
     {
-      "title": "Charts",
+      "builtin": "stations",
+      "title": "Radio"
+    },
+    {
+      "title": "Rankings",
       "page": "ranks",
       "icon": "chart"
     },
     {
-      "title": "Hot searches",
-      "page": "hot",
+      "title": "More",
+      "page": "more",
       "icon": "search"
     },
     {
       "builtin": "liked",
-      "title": "Liked songs"
+      "title": "My likes"
     },
     {
       "builtin": "savedAlbums",
       "title": "Saved albums"
     },
     {
-      "builtin": "stations",
-      "title": "Stations"
+      "title": "My playlists",
+      "page": "lists",
+      "icon": "playlist"
+    },
+    {
+      "title": "Recently played",
+      "page": "recent",
+      "icon": "heart"
     }
   ]
 }

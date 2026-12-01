@@ -33,5 +33,18 @@
   "The sign-in window didn't finish. Try again, or paste the cookie into Settings.": "登录窗口没走完，可以重试一次，或把浏览器里的 Cookie 粘到设置里",
   "The window closed before the scan was done. Open it again and scan the code with WeChat.": "窗口关得太早，还没等到扫码完成：请重新打开登录窗口，用微信扫码",
   "Cookie": "Cookie",
-  "扫码登录失败时，把浏览器里 www.kuwo.cn 的 Cookie 粘到这里（要含 userid）": "扫码登录失败时，把浏览器里 www.kuwo.cn 的 Cookie 粘到这里（要含 userid）"
+  "扫码登录失败时，把浏览器里 www.kuwo.cn 的 Cookie 粘到这里（要含 userid）": "扫码登录失败时，把浏览器里 www.kuwo.cn 的 Cookie 粘到这里（要含 userid）",
+  "Recommend": "推荐",
+  "Radio": "电台",
+  "Rankings": "排行",
+  "More": "更多",
+  "My likes": "我的喜欢",
+  "My playlists": "自建歌单",
+  "Recently played": "最近播放",
+  "Daily recommendation": "每日推荐",
+  "New songs": "新歌速递",
+  "Recommended playlists": "推荐歌单",
+  "No playlists yet": "还没有自建歌单",
+  "Nothing played yet": "还没有播放记录",
+  "A chart as a station: what it plays next is another page of it": "榜单当电台：下一次播的是这个榜的下一批"
 }
